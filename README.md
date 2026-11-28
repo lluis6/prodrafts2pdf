@@ -23,6 +23,7 @@ folder tree and under the same name you see in the app.
 - [Quick start](#quick-start)
 - [Where are my notes?](#where-are-my-notes)
 - [Command-line reference](#command-line-reference)
+- [Scheduled export and Google Drive sync](#scheduled-export-and-google-drive-sync)
 - [How it works](#how-it-works)
 - [Supported content](#supported-content)
 - [Platform support](#platform-support)
@@ -50,6 +51,7 @@ folder tree and under the same name you see in the app.
   output directory can never be inside the source folder.
 - **Faithful rendering.** Variable-width strokes, translucent highlighters, erased and moved strokes, images (including
   HEIC), RTF text boxes with tables, shapes and lines, link cards, and dark-paper pages.
+- **Optional Google Drive mirror.** [`sync.sh`](#scheduled-export-and-google-drive-sync) exports on a schedule and syncs the result with rclone.
 - **Few dependencies.** Three pure-Python-installable packages; everything else is the standard library.
 
 ## Requirements
@@ -151,6 +153,7 @@ python3 prodrafts2pdf.py /path/to/webdav/folder --out-dir /path/to/PDFs -r
 Then schedule it (for example a `cron` entry or `systemd` timer shortly after the Pro Drafts export). Thanks to the
 incremental fingerprint, notes that did not change since the last run are skipped. Details in
 [WebDAV exports](#webdav-exports).
+On Linux, [`sync.sh`](#scheduled-export-and-google-drive-sync) does this and also uploads the result to Google Drive.
 
 ### Tips for both methods
 
@@ -290,6 +293,178 @@ prodrafts2pdf.py SRC [OUT] [--out-dir DIR] [--db FILE] [--force] [--skip-existin
 | `--width F` | Stroke width factor (default `0.55`, calibrated against the notes' own thumbnails). |
 | `--canvas-scale F` | Canvas-to-page scale (default `0.5`). |
 | `--hide-masked` | Hide fully any stroke that has an edit range, instead of removing only the erased segments. |
+
+## Scheduled export and Google Drive sync
+
+`sync.sh` is an optional helper for Linux servers. It converts your notes and then mirrors the exported files to
+Google Drive with [rclone](https://rclone.org). You only need it for that workflow; `prodrafts2pdf.py` works on its own.
+
+```
+ SOURCE (INPUT_DIR) ──► prodrafts2pdf.py ──► OUTPUT_DIR ──► rclone sync ──► Drive (GDRIVE_DEST)
+                              │                                  │
+                          export.log                         gdrive.log
+```
+
+> **Warning:** `rclone sync` makes the destination identical to `OUTPUT_DIR`. Files in the destination that do not
+> exist in `OUTPUT_DIR` are **deleted**. Use a Drive folder dedicated to this export.
+
+### Files
+
+| File | In Git | Purpose |
+|---|---|---|
+| `sync.sh` | Yes | Runs the export, then the sync |
+| `.env.example` | Yes | Configuration template with placeholder values |
+| `.env` | **No** | Your own configuration |
+| `.gitignore` | Yes | Keeps `.env`, `.venv/`, logs and `__pycache__/` out of Git |
+| `export.log`, `gdrive.log` | No | Created when the script runs |
+
+### Additional requirements
+
+- Bash 4.2 or newer (the one shipped with macOS, 3.2, is too old)
+- `flock` (package `util-linux`), used when scheduling with cron
+- `rclone` with a Google Drive remote
+- The virtual environment described in [Installation](#installation)
+
+### 1. Set up rclone
+
+Install rclone following its [installation guide](https://rclone.org/install/), then create a remote with the same
+user that will run the script:
+
+```sh
+rclone config          # new remote, for example "gdrive", of type "drive"
+rclone lsd gdrive:     # check that it works
+```
+
+- Use [your own Google client ID](https://rclone.org/drive/#making-your-own-client-id). rclone's shared one is being
+  retired during 2026.
+- Publish the OAuth app in Google Cloud. While it stays in *Testing*, the authorization expires after 7 days and
+  scheduled runs start failing.
+- On a server without a browser, see rclone's [remote setup](https://rclone.org/remote_setup/).
+- `rclone.conf` holds the access token. Keep it private and never commit it.
+
+### 2. Configure `.env`
+
+```sh
+cp .env.example .env
+chmod 600 .env
+nano .env
+```
+
+Example:
+
+```sh
+INPUT_DIR="/srv/notes/webdav-export/"
+OUTPUT_DIR="/srv/notes/pdf/"
+GDRIVE_DEST="gdrive:NotesPDF"
+```
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `INPUT_DIR` | Yes | | Folder with the notes to convert. Searched recursively |
+| `OUTPUT_DIR` | Yes | | Where PDF and SVG files are written. This folder is what gets synced. Must be outside `INPUT_DIR` |
+| `GDRIVE_DEST` | Yes | | rclone destination, as `remote:folder` |
+| `PYTHON_BIN` | No | `.venv/bin/python3` next to the script | Python interpreter with the dependencies installed |
+| `RCLONE_BIN` | No | `/usr/bin/rclone` | Path to rclone (check with `command -v rclone`) |
+| `LOG_DIR` | No | The script's folder | Where the logs are written. Created if missing |
+| `MAX_DELETE` | No | `50` | Maximum number of deletions allowed in one run |
+
+`.env` is read by Bash, so use `NAME="value"` with no spaces around `=`. Quote paths: spaces and characters such as
+`#` are then safe. Because the file is executed as shell code, only use one you trust.
+
+To keep the configuration somewhere else, or to have several, set `ENV_FILE`:
+
+```sh
+ENV_FILE=/path/to/other.env ./sync.sh
+```
+
+### 3. Test it
+
+Preview the sync first. `--dry-run` shows what would be copied and deleted without changing anything (it needs
+`OUTPUT_DIR` to already contain your exported files):
+
+```sh
+rclone sync "/srv/notes/pdf/" "gdrive:NotesPDF" --exclude ".*" --exclude ".*/**" --dry-run
+```
+
+Then run the whole script. This is a real run:
+
+```sh
+chmod +x sync.sh
+./sync.sh; echo "exit=$?"
+```
+
+`exit=0` means both steps succeeded. To compare the two sides afterwards:
+
+```sh
+rclone check "/srv/notes/pdf/" "gdrive:NotesPDF" --exclude ".*" --exclude ".*/**"
+```
+
+### 4. Schedule it
+
+Open your crontab with `crontab -e` (without `sudo`) and add one line. This runs every 15 minutes:
+
+```cron
+*/15 * * * * /usr/bin/flock -n /tmp/prodrafts2pdf.lock $HOME/prodrafts2pdf/sync.sh
+```
+
+Adjust the path if you cloned the repository elsewhere. `flock -n` skips a run if the previous one is still active.
+To force a run by hand using the same lock:
+
+```sh
+/usr/bin/flock -n /tmp/prodrafts2pdf.lock ./sync.sh; echo "exit=$?"
+```
+
+### Logs
+
+`export.log` separates each run, adds a timestamp and indentation to every line, and ends with the exit code
+(headings are in Spanish: *Ejecución* = run, *Fin* = end):
+
+```
+========== Ejecución: 2026-01-15 10:00:00 ==========
+    [2026-01-15 10:00:02] (converter output)
+---------- Fin: 2026-01-15 10:00:08 (exit=0) ----------
+```
+
+`gdrive.log` contains rclone's own timestamped messages between `=== Inicio` (start) and `=== Fin` lines. A run with no
+closing `=== Fin` line either failed or is still in progress.
+
+Configuration errors (missing `.env` or variable) are printed to the terminal, not to these files. Logs are not
+rotated; use `logrotate` or clear them from time to time.
+
+### Design decisions
+
+| Decision | Why |
+|---|---|
+| Settings live in `.env` | The script can be published and updated with `git pull` without exposing or overwriting personal paths |
+| One script instead of two cron entries | The sync starts only after the export has finished, however long it takes |
+| Stop on the first error (`set -euo pipefail`) | If the converter exits with an error, nothing is synced |
+| Required variables are checked first | An empty path fails with a clear message before anything runs |
+| `rclone sync` instead of `copy` | Drive stays a replica: new and changed files are uploaded, removed files are deleted |
+| Files and folders starting with `.` are excluded | Hidden files, including the `.prodrafts2pdf.json` fingerprint file, are local data. Excluded files already in Drive are left alone |
+| `--max-delete` | Limits the damage if the output folder is emptied by mistake. It does not protect a folder with fewer files than the limit |
+| `flock` in cron | Prevents overlapping runs |
+| Separate, timestamped logs | Shows at a glance which step failed and in which run |
+| Configurable binary paths | cron runs with a minimal environment and does not activate the virtual environment |
+
+The sync is one-way. Changes made directly in the Drive folder are overwritten or removed on the next run.
+
+### Sync troubleshooting
+
+| Message / symptom | Cause and fix |
+|---|---|
+| `flock: failed to execute ...` (`exit=69`) | The script could not be started. Check the path and the next two rows |
+| `Permission denied` | Run `chmod +x sync.sh`. To store the permission in Git: `git update-index --chmod=+x sync.sh` |
+| `No such file or directory` although the file exists | Windows line endings. Run `sed -i 's/\r$//' sync.sh .env` |
+| `exit=1` with no message when using `flock` | Another run holds the lock. Check with `pgrep -af sync.sh` |
+| `no existe .../.env` | Create it from `.env.example` |
+| `Falta ... en .env` | A required variable is missing or empty |
+| `export.log` ends with a non-zero `exit` | The export failed, so nothing was synced. Read the lines above it |
+| rclone authorization error | Run `rclone config reconnect gdrive:` (use your remote's name) |
+| rclone stops because of the delete limit | Check the changes with `--dry-run`. If they are intended, raise `MAX_DELETE` |
+| `git pull` refuses to overwrite `sync.sh` | Check `git diff sync.sh`. To discard the local changes: `git checkout sync.sh` |
+
+To trace every command the script runs: `bash -x ./sync.sh`. To see whether cron launched it:
+`journalctl -u cron --since "20 minutes ago"`.
 
 ## How it works
 
