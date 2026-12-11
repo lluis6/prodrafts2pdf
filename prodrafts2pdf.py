@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-prodrafts2pdf.py - Convierte un archivo Pro Drafts (.prodrafts / .prodrafts.zip)
+prodrafts2pdf.py - Convierte un archivo ProDrafts (.prodrafts / .prodrafts.zip)
 en un PDF con los trazos del Apple Pencil como VECTORES (calidad ilimitada al
 hacer zoom), conservando el PDF de fondo de cada página.
 Incluye también los cuadros de texto (RTF, con tablas).
