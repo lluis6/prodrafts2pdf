@@ -516,12 +516,4 @@ La biblioteca solo existe en los dispositivos Apple donde se ejecuta Pro Drafts,
 | `Operation not permitted` (macOS) | Concede Acceso Total al Disco a tu terminal. |
 | `No encuentro pageIndex.plist ni draw.data` | La carpeta no es una nota completa (por ejemplo, no está descargada del todo desde iCloud). |
 | Se reexporta todo cada vez | Cambió la huella digital: cambió el script, las opciones de renderizado o la nota. Comprueba que `.prodrafts2pdf.json` esté en `--out-dir`. |
-| Faltan imágenes HEIC | Instala `pillow-heif` o asegúrate de tener disponible `sips`, `heif-convert`, ImageMagick o `ffmpeg`. |
-
-## Contribuciones
-
-Se agradecen *issues* y *pull requests*. Al reportar un problema de renderizado, adjuntar una nota pequeña de ejemplo (o su exportación en zip) y una captura de cómo se ve en Pro Drafts facilita mucho reproducirlo. Por favor, elimina antes cualquier contenido personal.
-
-## Licencia
-
-Añade aquí tu licencia (por ejemplo MIT) e incluye un archivo `LICENSE` en el repositorio.
+| Faltan imágenes HEIC | Instala `pillow-heif` o asegúrate de tener disponible `sips`, `heif-convert`, ImageMagick o `ffmpeg`. 
