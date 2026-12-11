@@ -296,13 +296,16 @@ prodrafts2pdf.py SRC [OUT] [--out-dir DIR] [--db FILE] [--force] [--skip-existin
 
 ## Scheduled export and Google Drive sync
 
-`sync.sh` is an optional helper for Linux servers. It converts your notes and then mirrors the exported files to
-Google Drive with [rclone](https://rclone.org). You only need it for that workflow; `prodrafts2pdf.py` works on its own.
+`sync.sh` is an optional helper for Linux servers. It converts your notes, mirrors the exported files to
+Google Drive with [rclone](https://rclone.org), and cleans up leftover `paper.prodrafts` / `paper.pdf` files from the
+backup directory. You only need it for that workflow; `prodrafts2pdf.py` works on its own.
 
 ```
  SOURCE (INPUT_DIR) ──► prodrafts2pdf.py ──► OUTPUT_DIR ──► rclone sync ──► Drive (GDRIVE_DEST)
                               │                                  │
                           export.log                         gdrive.log
+
+ CLEANUP_DIR ──► remove paper.prodrafts / paper.pdf ──► cleanup.log
 ```
 
 > **Warning:** `rclone sync` makes the destination identical to `OUTPUT_DIR`. Files in the destination that do not
@@ -312,11 +315,11 @@ Google Drive with [rclone](https://rclone.org). You only need it for that workfl
 
 | File | In Git | Purpose |
 |---|---|---|
-| `sync.sh` | Yes | Runs the export, then the sync |
+| `sync.sh` | Yes | Runs the export, syncs to Drive, and cleans up leftover files |
 | `.env.example` | Yes | Configuration template with placeholder values |
 | `.env` | **No** | Your own configuration |
 | `.gitignore` | Yes | Keeps `.env`, `.venv/`, logs and `__pycache__/` out of Git |
-| `export.log`, `gdrive.log` | No | Created when the script runs |
+| `export.log`, `gdrive.log`, `cleanup.log` | No | Created when the script runs |
 
 ### Additional requirements
 
@@ -367,6 +370,7 @@ GDRIVE_DEST="gdrive:NotesPDF"
 | `RCLONE_BIN` | No | `/usr/bin/rclone` | Path to rclone (check with `command -v rclone`) |
 | `LOG_DIR` | No | The script's folder | Where the logs are written. Created if missing |
 | `MAX_DELETE` | No | `50` | Maximum number of deletions allowed in one run |
+| `CLEANUP_DIR` | No | `/mnt/backup_disk/educacio` | Directory where leftover `paper.prodrafts` and `paper.pdf` files are deleted after syncing. Skipped safely if unmounted or missing |
 
 `.env` is read by Bash, so use `NAME="value"` with no spaces around `=`. Quote paths: spaces and characters such as
 `#` are then safe. Because the file is executed as shell code, only use one you trust.
@@ -393,7 +397,7 @@ chmod +x sync.sh
 ./sync.sh; echo "exit=$?"
 ```
 
-`exit=0` means both steps succeeded. To compare the two sides afterwards:
+`exit=0` means all steps succeeded. To compare the two sides afterwards:
 
 ```sh
 rclone check "/srv/notes/pdf/" "gdrive:NotesPDF" --exclude ".*" --exclude ".*/**"
@@ -427,6 +431,9 @@ To force a run by hand using the same lock:
 
 `gdrive.log` contains rclone's own timestamped messages between `=== Inicio` (start) and `=== Fin` lines. A run with no
 closing `=== Fin` line either failed or is still in progress.
+
+`cleanup.log` records each cleanup pass under a `========== Limpieza:` header, listing every deleted `paper.prodrafts`
+or `paper.pdf` file with a timestamp (or a warning if `CLEANUP_DIR` does not exist).
 
 Configuration errors (missing `.env` or variable) are printed to the terminal, not to these files. Logs are not
 rotated; use `logrotate` or clear them from time to time.

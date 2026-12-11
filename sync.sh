@@ -23,6 +23,7 @@ PYTHON_BIN="${PYTHON_BIN:-$SCRIPT_DIR/.venv/bin/python3}"
 RCLONE_BIN="${RCLONE_BIN:-/usr/bin/rclone}"
 LOG_DIR="${LOG_DIR:-$SCRIPT_DIR}"
 MAX_DELETE="${MAX_DELETE:-50}"
+CLEANUP_DIR="${CLEANUP_DIR:-/mnt/backup_disk/educacio}"
 
 mkdir -p "$LOG_DIR"
 
@@ -58,3 +59,13 @@ con_fecha() {
     --max-delete "$MAX_DELETE" --log-level INFO
   echo "=== Fin: $(date) ==="
 } >> "$LOG_DIR/gdrive.log" 2>&1
+
+# 3. Limpiar archivos residuales en el disco de backup
+{
+  printf '\n========== Limpieza: %(%Y-%m-%d %H:%M:%S)T ==========\n' -1
+  if [[ -d "$CLEANUP_DIR" ]]; then
+    find "$CLEANUP_DIR" -type f \( -name "paper.prodrafts" -o -name "paper.pdf" \) -print -delete | con_fecha
+  else
+    echo "Aviso: no existe el directorio de limpieza: $CLEANUP_DIR" | con_fecha
+  fi
+} >> "$LOG_DIR/cleanup.log" 2>&1

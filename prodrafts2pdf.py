@@ -30,6 +30,22 @@ De ahí se saca el UUID y, si la nota no está en la biblioteca, también el nom
 Dependencias: pip install reportlab pypdf pillow   (HEIC: pillow-heif, o sips en macOS / heif-convert, ImageMagick o ffmpeg en Linux)
 """
 import argparse, glob, io, math, os, plistlib, struct, sys, tempfile, zipfile
+import atexit, shutil
+
+# Todos los temporales van dentro de una sola carpeta, que se borra al salir
+_TMP_ROOT = tempfile.mkdtemp(prefix='prodrafts2pdf_')
+atexit.register(shutil.rmtree, _TMP_ROOT, ignore_errors=True)
+tempfile.tempdir = _TMP_ROOT
+
+def _limpia_tmp():
+    """Borra lo extraído de la nota anterior y las cachés que apuntan a ello."""
+    for cache in (_PKG_CACHE, _IMG_CACHE, _ICON_CACHE):
+        cache.clear()
+    for e in os.scandir(_TMP_ROOT):
+        if e.is_dir(follow_symlinks=False):
+            shutil.rmtree(e.path, ignore_errors=True)
+        else:
+            os.remove(e.path)
 
 # ---------------------------------------------------------------- protobuf mínimo
 def _varint(b, i):
@@ -1753,6 +1769,7 @@ def convert_all(src, out_dir, db=None, skip_existing=False, force=False, recursi
     manifest = load_manifest(out_dir)
     used = set()                       # rutas ya asignadas en esta ejecución (sin distinguir mayúsculas, como macOS)
     for i, n in enumerate(notes, 1):
+        _limpia_tmp()
         path = os.path.join(src, n)
         uid = note_uuid(path)
         info = library_path(uid, db, path)
