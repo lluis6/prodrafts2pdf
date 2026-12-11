@@ -594,12 +594,3 @@ database over from a Mac, or use WebDAV exports, which carry their own name and 
 | `No encuentro pageIndex.plist ni draw.data` | The folder is not a complete note (for example, not fully downloaded from iCloud). |
 | Everything is re-exported every time | The fingerprint changed: the script, the rendering options or the note changed. Check that `.prodrafts2pdf.json` is present in `--out-dir`. |
 | HEIC images are missing | Install `pillow-heif`, or make sure `sips`, `heif-convert`, ImageMagick or `ffmpeg` is available. |
-
-## Contributing
-
-Issues and pull requests are welcome. When reporting a rendering problem, a small sample note (or its zip export)
-and a screenshot of how it looks in Pro Drafts make it much easier to reproduce. Please remove any personal content first.
-
-## License
-
-Add your license here (for example MIT) and include a `LICENSE` file in the repository.
