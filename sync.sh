@@ -1,5 +1,5 @@
 #!/bin/bash
-# Convierte a PDF y sincroniza el resultado con Google Drive.
+# Convierte ProDrafts a PDF y sincroniza el resultado con Google Drive.
 # La configuración se lee del archivo .env situado junto a este script.
 set -euo pipefail
 
