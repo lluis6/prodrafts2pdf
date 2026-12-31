@@ -290,7 +290,7 @@ prodrafts2pdf.py SRC [OUT] [--out-dir DIR] [--db FILE] [--force] [--skip-existin
 | `--db FILE` | Pro Drafts library database (`MainDrawBoardFile.sqlite`). Defaults to the macOS app container path. |
 | `--force` | Re-export even if the note is unchanged. |
 | `--skip-existing` | Batch mode: skip any note whose output file already exists, changed or not. |
-| `--width F` | Stroke width factor (default `0.55`, calibrated against the notes' own thumbnails). |
+| `--width F` | Force the stroke width factor over the stored point size. By default it is calibrated per ink from the file itself (each stroke's `renderBounds`), falling back to the previous generic factor when a note has too few strokes. |
 | `--canvas-scale F` | Canvas-to-page scale (default `0.5`). |
 | `--hide-masked` | Hide fully any stroke that has an edit range, instead of removing only the erased segments. |
 | `--no-ocr` | Skip the invisible text layer built from the note's own OCR (`search/`), which makes the PDF searchable. |

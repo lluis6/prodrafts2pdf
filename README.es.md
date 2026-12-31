@@ -253,7 +253,7 @@ prodrafts2pdf.py SRC [OUT] [--out-dir DIR] [--db FILE] [--force] [--skip-existin
 | `--db FILE` | Base de datos de la biblioteca de Pro Drafts (`MainDrawBoardFile.sqlite`). Por defecto usa la ruta del contenedor de la app en macOS. |
 | `--force` | Reexporta incluso si la nota no ha cambiado. |
 | `--skip-existing` | Modo por lotes: omite cualquier nota cuyo archivo de salida ya exista, haya cambiado o no. |
-| `--width F` | Factor de grosor de trazo (por defecto `0.55`, calibrado respecto a las miniaturas de las propias notas). |
+| `--width F` | Fuerza el factor de grosor sobre el tamaño guardado por punto. Por defecto se calibra por tinta desde el propio archivo (el `renderBounds` de cada trazo), con el factor genérico anterior de respaldo si la nota tiene pocos trazos. |
 | `--canvas-scale F` | Escala de lienzo a página (por defecto `0.5`). |
 | `--hide-masked` | Oculta por completo cualquier trazo que tenga un rango de edición, en lugar de eliminar solo los segmentos borrados. |
 | `--no-ocr` | No añadir la capa de texto invisible del OCR de la nota (`search/`), que hace el PDF buscable. |

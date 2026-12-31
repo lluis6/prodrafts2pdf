@@ -10,7 +10,7 @@ se pasa a papel blanco invirtiendo los neutros (blanco->negro); los colores se r
 
 Uso:
     python3 prodrafts2pdf.py nota.prodrafts.zip [salida.pdf] [--out-dir DIR] [--db BIBLIOTECA.sqlite]
-                             [--width 0.55] [--canvas-scale 0.5] [--hide-masked] [--no-ocr]
+                             [--width FACTOR] [--canvas-scale 0.5] [--hide-masked] [--no-ocr]
 
 Carpeta con muchas notas (modo carpeta): python3 prodrafts2pdf.py CARPETA --out-dir DESTINO [--skip-existing]
 convierte cada .prodrafts / .zip de CARPETA (solo lectura) y recrea el árbol de carpetas de la biblioteca bajo DESTINO.
@@ -144,11 +144,6 @@ def parse_drawing(path):
             if mask & 4:
                 w, = struct.unpack('<f', r[o:o + 4]); o += 4
             pts.append((x, y, w))
-        # pluma de ancho fijo: el grosor lo marca el ajuste de la pluma (0.5, 0.8...), no el 'tamaño'
-        # guardado (2 + grosor), que apenas distingue 0.5 de 0.8. 0.8 -> 2.8 (como antes), 0.5 -> 1.75
-        ink0 = inks[m[4][0]] if 4 in m and m[4][0] < len(inks) else None
-        if ink0 and ink0['fixed'] and ink0['thick'] > 0:
-            pts = [(x, y, FIXED_UNIT * ink0['thick']) for x, y, _ in pts]
         # transformación afín propia del trazo (a b c d tx ty)
         a, b, c, d_, tx, ty = 1, 0, 0, 1, 0, 0
         if 7 in m:
@@ -163,9 +158,24 @@ def parse_drawing(path):
             k = math.sqrt(abs(a_ * d2 - b_ * c_)) or 1.0
             return [(a_ * x + c_ * y + tx_, b_ * x + d2 * y + ty_, None if w is None else w * k) for x, y, w in pts]
 
+        def rb_ratio(placed):
+            # Campo 6 del trazo = renderBounds: la caja que ocupa ya renderizado en Pro Drafts.
+            # El menor margen entre esa caja y la de los puntos de control acota el radio real;
+            # 2*margen/tamaño acota el factor diámetro/tamaño de esta tinta (ver calibrate_widths).
+            if 6 not in m or 11 in m or not placed:
+                return None
+            rb = [struct.unpack('<f', x)[0] for f, t, x in pb(m[6][0])]
+            ws = sorted(w for _, _, w in placed if w)
+            if len(rb) != 4 or not ws:
+                return None
+            xs = [q[0] for q in placed]; ys = [q[1] for q in placed]
+            margen = min(min(xs) - rb[0], rb[0] + rb[2] - max(xs), min(ys) - rb[1], rb[1] + rb[3] - max(ys))
+            return 2 * margen / ws[len(ws) // 2] if margen > 0 else None
+
         def entry(p, ranges, masked, moved):
             return {'pts': p, 'ink': ink, 'ts': m[8][0] if 8 in m else 0, 'ranges': ranges, 'masked': masked,
-                    'moved': moved, 'has11': 11 in m, 'r11': [x for r in ranges for x in r]}
+                    'moved': moved, 'has11': 11 in m, 'r11': [x for r in ranges for x in r],
+                    'rb_ratio': rb_ratio(p) if not masked else None}
 
         if 11 not in m:
             if 10 in m:
@@ -256,8 +266,31 @@ def dedupe(pts, eps=0.05):
             out.append(p)
     return out
 
-WIDTH_SCALE = 0.55   # calibrado contra la miniatura del propio archivo
-FIXED_UNIT = 3.5     # unidades de lienzo por cada 1.0 de grosor de pluma fija (0.8 -> 2.8)
+WIDTH_SCALE = None   # None = calibrar el factor de grosor desde el propio archivo (renderBounds);
+                     # un número (--width) lo fuerza como factor sobre el tamaño guardado
+WIDTH_FACTORS = {}   # tinta -> factor diámetro/tamaño calibrado en esta nota
+FIXED_UNIT = 3.5     # respaldo sin calibración: unidades de lienzo por 1.0 de pluma fija (0.8 -> 2.8)
+WIDTH_FALLBACK = 0.55
+
+def ink_key(ink):
+    return (ink.get('name', ''), bool(ink.get('fixed')), round(ink.get('thick') or 0.0, 3))
+
+def calibrate_widths(strokes):
+    """Factor diámetro/tamaño por tinta, medido en el propio archivo: para cada trazo sin editar,
+    2*margen(renderBounds)/tamaño acota el factor; el percentil 1 de la nota es la envolvente
+    inferior, que es donde cae el diámetro real (medido en notas reales: pluma fija 0.5 -> 0.39,
+    0.8 -> 0.51, pluma con presión -> 0.50). Sin trazos suficientes, se usa el respaldo."""
+    global WIDTH_FACTORS
+    grupos = {}
+    for st in strokes:
+        if st.get('rb_ratio'):
+            grupos.setdefault(ink_key(st['ink']), []).append(st['rb_ratio'])
+    WIDTH_FACTORS = {}
+    for clave, ratios in grupos.items():
+        if len(ratios) >= 30:
+            ratios.sort()
+            WIDTH_FACTORS[clave] = min(0.70, max(0.30, ratios[int(0.01 * (len(ratios) - 1))]))
+    return WIDTH_FACTORS
 CANVAS_SCALE = 0.5   # lienzo del bloc -> página PDF (medido: el lienzo mide el doble que el A4)
 HIDE_MASKED = False  # False: movidos (11.7) se dibujan en su sitio y los borrados se quitan según sus rangos; --hide-masked: oculta todo trazo con campo 11
 OCR_LAYER = True   # capa de texto invisible desde el OCR de search/ (--no-ocr para quitarla)
@@ -286,7 +319,13 @@ def draw_stroke(c, st, H, ox, oy, eraser_color):
     c.setFillColor(Color(r, g, b, alpha=a)); c.setStrokeColor(Color(r, g, b, alpha=a))
     X = lambda x: x - ox
     Y = lambda y: H - (y - oy)
-    ws = [(p[2] or 1.0) * WIDTH_SCALE for p in pts]
+    factor = WIDTH_SCALE if WIDTH_SCALE is not None else WIDTH_FACTORS.get(ink_key(ink))
+    if factor is not None:
+        ws = [(p[2] or 1.0) * factor for p in pts]
+    elif ink.get('fixed') and (ink.get('thick') or 0) > 0:
+        ws = [FIXED_UNIT * ink['thick'] * WIDTH_FALLBACK] * len(pts)
+    else:
+        ws = [(p[2] or 1.0) * WIDTH_FALLBACK for p in pts]
     if len(pts) == 1:
         c.circle(X(pts[0][0]), Y(pts[0][1]), ws[0] / 2, stroke=0, fill=1); return
     if max(ws) - min(ws) <= 0.04 * max(ws):          # grosor constante → trazo nativo
@@ -1664,6 +1703,18 @@ def convert(src, out):
     as_svg = legacy and out.lower().endswith('.svg')
     if out.lower().endswith('.svg') and not legacy:
         raise SystemExit("Las notas con PDF de fondo solo se exportan a PDF (%s)" % out)
+    # Calibrar el grosor desde el propio archivo (renderBounds de cada trazo) antes de dibujar:
+    # se parsean todos los dibujos de la nota una vez y se reutilizan en el bucle de páginas.
+    cache = {}
+    for pg in pages:
+        dfile = os.path.join(root, 'draw.data') if legacy else os.path.join(root, 'drawings', pg['uuid'] + '.com.apple.drawing')
+        if dfile not in cache:
+            cache[dfile] = parse_drawing(dfile) if os.path.isfile(dfile) else []
+    factores = calibrate_widths([st for lista in cache.values() for st in lista])
+    if factores:
+        print("grosor calibrado desde el archivo: " + ", ".join(
+            "%s%s x%.3f" % (clave[0].rsplit('.', 1)[-1], " fija %g" % clave[2] if clave[1] and clave[2] > 0 else "", f)
+            for clave, f in sorted(factores.items())))
     writer = PdfWriter()
     for pn, pg in enumerate(pages, 1):
         uid = pg['uuid']
@@ -1683,7 +1734,7 @@ def convert(src, out):
         if page_rotation in (90, 270):
             W0, H0 = H0, W0
         dfile = os.path.join(root, 'draw.data') if legacy else os.path.join(root, 'drawings', uid + '.com.apple.drawing')
-        strokes = parse_drawing(dfile) if os.path.isfile(dfile) else []
+        strokes = cache[dfile]
         strokes = [p for s_ in strokes for p in apply_mask(s_, HIDE_MASKED) if len(p['pts']) >= 1]
         items = board_items(root, uid, legacy)
         DARK_PAPER = bg_is_dark(bgpdf, pg.get('sourceIndex', 0), pg.get('extensionBackgroundColorHex', '#FFFFFF'))
@@ -1915,7 +1966,7 @@ if __name__ == '__main__':
     ap.add_argument('--skip-existing', action='store_true', help='(modo carpeta) no rehacer los PDF que ya existen')
     ap.add_argument('-r', '--recursive', action='store_true', help='(modo carpeta) buscar notas también en las subcarpetas')
     ap.add_argument('--db', default=None, help='MainDrawBoardFile.sqlite de Pro Drafts (por defecto: el del contenedor de macOS)')
-    ap.add_argument('--width', type=float, default=None, help='factor de grosor (por defecto %.2f)' % WIDTH_SCALE)
+    ap.add_argument('--width', type=float, default=None, help='forzar el factor de grosor sobre el tamaño guardado (por defecto se calibra desde el archivo)')
     ap.add_argument('--canvas-scale', type=float, default=None, help='escala lienzo->página (por defecto %.2f)' % CANVAS_SCALE)
     ap.add_argument('--no-ocr', action='store_true', help='no añadir la capa de texto invisible del OCR de la nota (search/) al PDF')
     ap.add_argument('--hide-masked', action='store_true', help='ocultar por completo los trazos borrados que tengan algún rango (por defecto solo se quitan los tramos borrados)')
