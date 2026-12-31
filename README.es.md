@@ -242,7 +242,7 @@ El uso es el mismo que antes: pasa la carpeta (usa `-r` si WebDAV dejó subcarpe
 
 ```
 prodrafts2pdf.py SRC [OUT] [--out-dir DIR] [--db FILE] [--force] [--skip-existing]
-                     [--width F] [--canvas-scale F] [--hide-masked] [-r]
+                     [--width F] [--canvas-scale F] [--hide-masked] [--no-ocr] [-r]
 ```
 
 | Argumento | Descripción |
@@ -256,6 +256,7 @@ prodrafts2pdf.py SRC [OUT] [--out-dir DIR] [--db FILE] [--force] [--skip-existin
 | `--width F` | Factor de grosor de trazo (por defecto `0.55`, calibrado respecto a las miniaturas de las propias notas). |
 | `--canvas-scale F` | Escala de lienzo a página (por defecto `0.5`). |
 | `--hide-masked` | Oculta por completo cualquier trazo que tenga un rango de edición, en lugar de eliminar solo los segmentos borrados. |
+| `--no-ocr` | No añadir la capa de texto invisible del OCR de la nota (`search/`), que hace el PDF buscable. |
 
 ## Exportación programada y sincronización con Google Drive
 
@@ -441,7 +442,7 @@ Para trazar cada comando que ejecuta el script: `bash -x ./sync.sh`. Para ver si
 4. **Detectar el papel.** Las páginas oscuras se convierten a papel blanco invirtiendo los tonos neutros; los colores se conservan.
 5. **Dibujar.** Todo se dibuja a través de una única capa de dibujo que escribe tanto en un lienzo PDF de reportlab como en un lienzo SVG con las mismas llamadas, garantizando que ambas salidas coincidan. Las páginas PDF se fusionan sobre la página de fondo original con pypdf.
 6. **Resolver nombre y carpetas.** Primero se busca el UUID: en el nombre del archivo o, si no lo tiene (WebDAV), en el campo `uuid` de `prodrafts-backup.json` dentro del paquete. Luego se busca en la base de datos de la biblioteca (`ZBOARDFILE`: `ZNAME`, `ZUUID`, `ZFATHERFILE`) y se siguen los padres hasta la carpeta raíz. La base de datos, junto con sus archivos `-wal` y `-shm`, se copia primero a un directorio temporal una vez por ejecución. Si la nota no está en la base de datos, se usan `name` y `folders` de `prodrafts-backup.json` (`folders` se lee de fuera hacia dentro). Solo si ninguna fuente conoce la nota se guarda en `_sin_biblioteca/`.
-7. **Omitir lo que no ha cambiado.** Se guarda una huella digital SHA-1 (contenido de la nota, opciones de renderizado y el propio script) en `.prodrafts2pdf.json` dentro de `--out-dir`, escribiéndose tras cada nota para que las ejecuciones interrumpidas puedan reanudarse. En archivos zip la huella se calcula sobre los archivos interiores, no sobre el zip en sí, ignorando `prodrafts-backup.json` (su `createdAt` cambia en cada exportación), `search/` y `.DS_Store`. Por tanto, volver a exportar por WebDAV una nota sin cambios no la regenera.
+7. **Omitir lo que no ha cambiado.** Se guarda una huella digital SHA-1 (contenido de la nota, opciones de renderizado y el propio script) en `.prodrafts2pdf.json` dentro de `--out-dir`, escribiéndose tras cada nota para que las ejecuciones interrumpidas puedan reanudarse. En archivos zip la huella se calcula sobre los archivos interiores, no sobre el zip en sí, ignorando `prodrafts-backup.json` (su `createdAt` cambia en cada exportación) y `.DS_Store`. Por tanto, volver a exportar por WebDAV una nota sin cambios no la regenera.
 
 ### Dónde vive la biblioteca
 
@@ -481,7 +482,8 @@ Los caracteres no válidos en nombres de archivo (`/`, `:`) se sustituyen por `-
 | Imágenes | PNG, JPEG, HEIC, con posición, rotación y opacidad |
 | Cuadros de texto | RTF como texto real, incluidas tablas |
 | Formas y líneas | Rellenos, bordes, líneas discontinuas, esquinas redondeadas |
-| Tarjetas de enlaces | Dibujadas como tarjeta con título y dominio |
+| Tarjetas de enlaces | Dibujadas como tarjeta con título y dominio (cualquier tipo de elemento con URL, no solo el 13); clicables solo con esquemas seguros (http/https, `mailto:`, `tel:`; un host `www.` pelado pasa a https) |
+| Capa de texto OCR | Texto invisible y seleccionable desde el OCR `search/` de la nota, para buscar en páginas manuscritas (`--no-ocr` para quitarla) |
 | Papel oscuro | Convertido a papel blanco con tonos neutros invertidos |
 
 La salida SVG usa coordenadas ajustadas al tamaño de página para las rutas (no las enormes coordenadas brutas del lienzo, que pierden precisión en algunos visores), aplica una matriz en textos e imágenes e incluye un rectángulo blanco con `id="fondo"` que puedes eliminar si quieres fondo transparente. El texto usa Helvética/Arial de las fuentes del sistema del visor.

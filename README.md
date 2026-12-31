@@ -279,7 +279,7 @@ unless you want the current library names (for example if you renamed a note aft
 
 ```
 prodrafts2pdf.py SRC [OUT] [--out-dir DIR] [--db FILE] [--force] [--skip-existing]
-                     [--width F] [--canvas-scale F] [--hide-masked] [-r]
+                     [--width F] [--canvas-scale F] [--hide-masked] [--no-ocr] [-r]
 ```
 
 | Argument | Description |
@@ -293,6 +293,7 @@ prodrafts2pdf.py SRC [OUT] [--out-dir DIR] [--db FILE] [--force] [--skip-existin
 | `--width F` | Stroke width factor (default `0.55`, calibrated against the notes' own thumbnails). |
 | `--canvas-scale F` | Canvas-to-page scale (default `0.5`). |
 | `--hide-masked` | Hide fully any stroke that has an edit range, instead of removing only the erased segments. |
+| `--no-ocr` | Skip the invisible text layer built from the note's own OCR (`search/`), which makes the PDF searchable. |
 
 ## Scheduled export and Google Drive sync
 
@@ -504,7 +505,7 @@ To trace every command the script runs: `bash -x ./sync.sh`. To see whether cron
 7. **Skip what has not changed.** A SHA-1 fingerprint (note contents, rendering options, and the script itself) is
    stored in `.prodrafts2pdf.json` inside `--out-dir`, written after every note so interrupted runs resume.
    For zip files the fingerprint is computed from the files inside, not from the zip itself, and ignores
-   `prodrafts-backup.json` (its `createdAt` changes on every export), `search/` and `.DS_Store`. Exporting an unchanged
+   `prodrafts-backup.json` (its `createdAt` changes on every export) and `.DS_Store`. Exporting an unchanged
    note again over WebDAV therefore does not regenerate it.
 
 ### Where the library lives
@@ -551,7 +552,8 @@ There is no background page, so the page is sized to the bounding box of the con
 | Images | PNG, JPEG, HEIC, with position, rotation and opacity |
 | Text boxes | RTF as real text, including tables |
 | Shapes and lines | Fills, borders, dashes, rounded corners |
-| Link cards | Drawn as a card with title and domain |
+| Link cards | Drawn as a card with title and domain (any item type carrying a URL, not just type 13); clickable only for safe schemes (http/https, `mailto:`, `tel:`; bare `www.` hosts become https) |
+| OCR text layer | Invisible, selectable text from the note's `search/` OCR, so handwritten pages are searchable (`--no-ocr` to skip) |
 | Dark paper | Converted to white paper with neutrals inverted |
 
 SVG output uses page-sized coordinates for paths (not the huge raw canvas coordinates, which lose precision in some

@@ -10,7 +10,7 @@ se pasa a papel blanco invirtiendo los neutros (blanco->negro); los colores se r
 
 Uso:
     python3 prodrafts2pdf.py nota.prodrafts.zip [salida.pdf] [--out-dir DIR] [--db BIBLIOTECA.sqlite]
-                             [--width 0.55] [--canvas-scale 0.5] [--hide-masked]
+                             [--width 0.55] [--canvas-scale 0.5] [--hide-masked] [--no-ocr]
 
 Carpeta con muchas notas (modo carpeta): python3 prodrafts2pdf.py CARPETA --out-dir DESTINO [--skip-existing]
 convierte cada .prodrafts / .zip de CARPETA (solo lectura) y recrea el árbol de carpetas de la biblioteca bajo DESTINO.
@@ -255,6 +255,7 @@ WIDTH_SCALE = 0.55   # calibrado contra la miniatura del propio archivo
 FIXED_UNIT = 3.5     # unidades de lienzo por cada 1.0 de grosor de pluma fija (0.8 -> 2.8)
 CANVAS_SCALE = 0.5   # lienzo del bloc -> página PDF (medido: el lienzo mide el doble que el A4)
 HIDE_MASKED = False  # False: movidos (11.7) se dibujan en su sitio y los borrados se quitan según sus rangos; --hide-masked: oculta todo trazo con campo 11
+OCR_LAYER = True   # capa de texto invisible desde el OCR de search/ (--no-ocr para quitarla)
 MIN_FRAGMENT = 4.0   # unidades de lienzo: los tramos visibles de un trazo recortado más cortos que esto se descartan
 DARK_PAPER = False   # si el fondo es oscuro: blanco->negro (texto) y fondo->blanco
 
@@ -1060,8 +1061,74 @@ def _globe(c, cx, cy, r, col):
     p.curveTo(cx - rx - k, cy - r * 0.6, cx - rx - k, cy + r * 0.6, cx, cy + r)
     c.drawPath(p, stroke=1, fill=0)
 
+
+def safe_url(url):
+    """URL clicable segura o None: http/https con host, mailto: y tel:.
+       Un host pelado tipo www.ejemplo.org se abre como https. El resto de
+       esquemas (file:, javascript:, intent:, data:...) no se enlaza: la nota
+       no es de fiar. Aprendizaje de la app Lector ProDrafts."""
+    u = (url or '').strip()
+    if not u or any(ord(ch) < 32 or ord(ch) == 127 for ch in u):
+        return None
+    if _re.match(r'(?i)www\.[^\s/]+\.[^\s/]+', u):
+        u = 'https://' + u
+    m = _re.match(r'(?i)(https?)://([^/?#\s]+)', u)
+    if m:
+        host = m.group(2).split(':')[0].lower()
+        return u if '.' in host or host == 'localhost' else None
+    if ' ' not in u and _re.match(r'(?i)mailto:[^\s@]+@[^\s@]+\.[^\s@]+$', u):
+        return u
+    if _re.match(r'(?i)tel:\+?[0-9][0-9 .()-]*$', u):
+        return u
+    return None
+
+def ocr_tokens(root, uid):
+    """Tokens OCR de search/<uuid> (PDSearchResult): [(texto, x, y, ancho, alto)]
+       en unidades de lienzo, desde originalBounds. Sin fichero o dañado: []."""
+    if not uid:
+        return []
+    path = os.path.join(root, 'search', os.path.basename(uid))
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, 'rb') as f:
+            objects = plistlib.load(f).get('$objects') or []
+    except Exception:
+        return []
+    def resolve(v):
+        return objects[v.data] if isinstance(v, plistlib.UID) and 0 <= v.data < len(objects) else v
+    out = []
+    for o in objects:
+        if not isinstance(o, dict) or 'string' not in o or 'originalBounds' not in o:
+            continue
+        text, bounds = resolve(o['string']), resolve(o['originalBounds'])
+        if not isinstance(text, str) or not text.strip() or not isinstance(bounds, str):
+            continue
+        nums = [float(n) for n in _re.findall(r'-?\d+(?:\.\d+)?', bounds)]
+        if len(nums) >= 4 and nums[2] > 0 and nums[3] > 0:
+            out.append((text.strip(), nums[0], nums[1], nums[2], nums[3]))
+    return out
+
+def draw_ocr_layer(c, tokens):
+    """Capa de texto invisible (render mode 3) sobre los tokens OCR, para que el
+       PDF exportado sea buscable/seleccionable. Coordenadas de lienzo, con la
+       transformación de página ya aplicada (y hacia arriba = -y)."""
+    if not tokens or not hasattr(c, 'beginText'):
+        return
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    t = c.beginText()
+    t.setTextRenderMode(3)
+    for text, x, y, w, h in tokens:
+        fs = max(4.0, h * 0.85)
+        t.setFont('Helvetica', fs)
+        width = stringWidth(_latin(text), 'Helvetica', fs)
+        t.setHorizScale(max(10.0, min(400.0, 100.0 * w / width)) if width else 100.0)
+        t.setTextOrigin(x, -(y + h * 0.85))
+        t.textOut(_latin(text) + ' ')
+    c.drawText(t)
+
 def draw_link_card(c, it, root=None):
-    """Tarjeta de enlace (ZTYPE 13), como en Pro Drafts: icono de la web (favicon de 16 px, suavizado y con esquinas
+    """Tarjeta de enlace (ZTYPE 13, o cualquier tipo con ZLINKURL), como en Pro Drafts: icono de la web (favicon de 16 px, suavizado y con esquinas
        redondeadas) centrado arriba, título (hasta 2 líneas) y, abajo, globo + dominio.
        En SVG todo va dentro de un <a> con el enlace."""
     from reportlab.lib.colors import Color
@@ -1071,7 +1138,7 @@ def draw_link_card(c, it, root=None):
     a, b, cc, d, _, _ = it['tr']
     cx, cy = it['center'] or (x + w / 2, y + h / 2)
     w, h = it.get('bounds') or (w, h)
-    url = (it.get('url') or '').strip()
+    url = safe_url(it.get('url'))
     icon = None
     if root and it.get('image'):
         icon = _rounded_icon(next((q for q in (os.path.join(root, dd, it['image']) for dd in ('attachments', 'File')) if os.path.isfile(q)), ''))
@@ -1105,7 +1172,7 @@ def draw_link_card(c, it, root=None):
     col = map_rgb(0.1, 0.1, 0.1); c.setFillColor(Color(*col)); c.setFont('Helvetica-Bold', fs)
     for ln in lines:
         c.drawString(-w / 2 + pad, yy, ln); yy -= fs * 1.25
-    m = _re.match(r'https?://([^/]+)', it.get('url') or '')
+    m = _re.match(r'https?://([^/]+)', url or '')
     if m:
         dfs = fs * 0.8; gr = dfs * 0.42; gray = map_rgb(0.4, 0.4, 0.4)
         _globe(c, -w / 2 + pad + gr, -h / 2 + pad + dfs * 0.3, gr, gray)
@@ -1599,6 +1666,17 @@ def convert(src, out):
         bgpage = PdfReader(bgpdf).pages[pg.get('sourceIndex', 0)] if os.path.isfile(bgpdf) else None
         W0 = float(bgpage.mediabox.width) if bgpage else 595.28
         H0 = float(bgpage.mediabox.height) if bgpage else 841.89
+        # Rotación de la página tal como se ve en Pro Drafts: el lienzo (trazos, elementos y OCR)
+        # ya viene en esa orientación. pageIndex.plist guarda la rotación total respecto al
+        # mediabox sin rotar (en una página apaisada con /Rotate 90 vale 90, no 90 extra);
+        # si falta, manda el /Rotate del PDF de fondo. Con 90/270 el tamaño visible se intercambia:
+        # sin esto la capa vectorial se dibuja en vertical, se recorta y al fusionarla sobre una
+        # página con /Rotate el visor la gira entera y el handwriting queda de lado.
+        bg_rotation = int(bgpage.rotation or 0) % 360 if bgpage is not None else 0
+        page_rotation = pg.get('rotation')
+        page_rotation = bg_rotation if page_rotation is None else int(page_rotation) % 360
+        if page_rotation in (90, 270):
+            W0, H0 = H0, W0
         dfile = os.path.join(root, 'draw.data') if legacy else os.path.join(root, 'drawings', uid + '.com.apple.drawing')
         strokes = parse_drawing(dfile) if os.path.isfile(dfile) else []
         strokes = [p for s_ in strokes for p in apply_mask(s_, HIDE_MASKED) if len(p['pts']) >= 1]
@@ -1611,7 +1689,7 @@ def convert(src, out):
         # caiga fuera de la página no existe en el documento (no se reduce ni se recentra nada).
         if legacy:
             # lienzo infinito sin PDF de fondo: la página es la caja que ocupa el contenido (+ margen)
-            items = [it for it in items if it.get('image') or it.get('rtf') or it.get('grid') or it.get('line') or it.get('fill') or it.get('stroke')]
+            items = [it for it in items if it.get('image') or it.get('rtf') or it.get('grid') or it.get('line') or it.get('fill') or it.get('stroke') or it.get('url')]
             xs = [p[0] for s in strokes for p in s['pts']] + [v for it in items for v in (it['frame'][0], it['frame'][0] + it['frame'][2])]
             ys = [p[1] for s in strokes for p in s['pts']] + [v for it in items for v in (it['frame'][1], it['frame'][1] + it['frame'][3])]
             M = 24.0
@@ -1635,10 +1713,11 @@ def convert(src, out):
         clip = c.beginPath(); clip.rect(0, 0, W0, H0); c.clipPath(clip, stroke=0, fill=0)
         c.saveState(); c.translate(tx, H0 - ty); c.scale(sc, sc)   # a partir de aquí: coordenadas del dibujo, y hacia arriba = -y
         for it in items:
-            if it.get('type') == 13 and (it.get('title') or it.get('url')):
-                draw_link_card(c, it, root)
-            elif it.get('grid'):
+            if it.get('grid'):
                 draw_grid_item(c, it)
+            elif it.get('url') or (it.get('type') == 13 and it.get('title')):
+                # enlace con cualquier ZTYPE: hay notas con ZLINKURL y tipo 6, no 13
+                draw_link_card(c, it, root)
             elif it.get('image'):
                 draw_image_item(c, it, root, 0, 0, 0)
             else:
@@ -1648,6 +1727,8 @@ def convert(src, out):
         er = (1.0, 1.0, 1.0)
         for s in strokes:
             draw_stroke(c, s, 0, 0, 0, er)
+        if OCR_LAYER and not as_svg:
+            draw_ocr_layer(c, ocr_tokens(root, uid))
         c.restoreState(); c.showPage(); c.save()
         if as_svg:
             with open(out, 'w', encoding='utf8') as fh:
@@ -1656,7 +1737,15 @@ def convert(src, out):
             return 1
         top = PdfReader(io.BytesIO(buf.getvalue())).pages[0]
         if bgpage is not None and not DARK_PAPER:      # el PDF original va debajo
-            base = PdfWriter(); base.add_page(bgpage); b = base.pages[0]; b.merge_page(top); top = b
+            base = PdfWriter(); base.add_page(bgpage); b = base.pages[0]
+            # Normalizar el fondo a la orientación visible (sin /Rotate) antes de fusionar:
+            # la capa vectorial ya está dibujada en esa orientación y con ese tamaño.
+            if b.rotation:
+                b.transfer_rotation_to_content()
+            extra = (page_rotation - bg_rotation) % 360   # giro añadido en Pro Drafts sobre el del PDF
+            if extra:
+                b.rotate(extra); b.transfer_rotation_to_content()
+            b.merge_page(top); top = b
         writer.add_page(top)
         print("página %d: %d trazos%s, %.0fx%.0f pt%s" % (pn, len(strokes), ", fondo oscuro→blanco" if DARK_PAPER else "", W0, H0,
                                                        ", %d trazos fuera de la página (recortados)" % fuera if fuera else ""))
@@ -1668,10 +1757,10 @@ MANIFEST = '.prodrafts2pdf.json'      # en la carpeta de salida: {uuid: {'fp': h
 
 def fingerprint(src):
     """Huella del contenido de la nota (+ ajustes y versión del script): si no cambia, el PDF sería idéntico.
-       Se ignoran search/ y los .DS_Store."""
+       Se ignoran los .DS_Store; search/ cuenta porque alimenta la capa OCR."""
     import hashlib
     h = hashlib.sha1()
-    h.update(repr((WIDTH_SCALE, CANVAS_SCALE, HIDE_MASKED)).encode())
+    h.update(repr((WIDTH_SCALE, CANVAS_SCALE, HIDE_MASKED, OCR_LAYER)).encode())
     try:
         h.update(open(os.path.abspath(__file__), 'rb').read())
     except Exception:
@@ -1683,7 +1772,7 @@ def fingerprint(src):
     SKIP = ('.DS_Store', 'prodrafts-backup.json')      # el backup.json lleva createdAt, que cambia en cada export
     if os.path.isdir(src):
         for dp, dn, fn in os.walk(src):
-            dn[:] = sorted(d for d in dn if d != 'search')
+            dn[:] = sorted(dn)
             for n in sorted(fn):
                 if n in SKIP:
                     continue
@@ -1694,7 +1783,7 @@ def fingerprint(src):
         with zipfile.ZipFile(src) as z:
             for zi in sorted(z.infolist(), key=lambda i: i.filename):
                 parts = zi.filename.split('/')
-                if zi.is_dir() or '__MACOSX' in parts or 'search' in parts[:-1] or parts[-1] in SKIP:
+                if zi.is_dir() or '__MACOSX' in parts or parts[-1] in SKIP:
                     continue
                 h.update(zi.filename.encode('utf8', 'replace'))
                 with z.open(zi) as f:
@@ -1823,11 +1912,13 @@ if __name__ == '__main__':
     ap.add_argument('--db', default=None, help='MainDrawBoardFile.sqlite de Pro Drafts (por defecto: el del contenedor de macOS)')
     ap.add_argument('--width', type=float, default=None, help='factor de grosor (por defecto %.2f)' % WIDTH_SCALE)
     ap.add_argument('--canvas-scale', type=float, default=None, help='escala lienzo->página (por defecto %.2f)' % CANVAS_SCALE)
+    ap.add_argument('--no-ocr', action='store_true', help='no añadir la capa de texto invisible del OCR de la nota (search/) al PDF')
     ap.add_argument('--hide-masked', action='store_true', help='ocultar por completo los trazos borrados que tengan algún rango (por defecto solo se quitan los tramos borrados)')
     a = ap.parse_args()
     if a.width: WIDTH_SCALE = a.width
     if a.canvas_scale: CANVAS_SCALE = a.canvas_scale
     HIDE_MASKED = a.hide_masked
+    OCR_LAYER = not a.no_ocr
     faltan = []
     for mod, pkg in (('reportlab', 'reportlab'), ('pypdf', 'pypdf'), ('PIL', 'pillow')):
         try:
