@@ -97,6 +97,11 @@ def pbd(b):
 # Imágenes insertadas (PNG/JPEG/HEIC) y formas: tabla ZDRAFTBOARDITEM de note.database.sqlite.
 BIT_SIZE = {0: 8, 1: 4, 2: 4, 5: 2, 6: 2, 7: 2, 8: 2}
 
+def _floats(valores):
+    """Floats de un campo protobuf repetido: PencilKit los guarda sueltos (4 bytes cada uno),
+       pero también pueden venir empaquetados en un solo bloque; se aceptan las dos formas."""
+    return [struct.unpack('<f', x[i:i + 4])[0] for x in valores for i in range(0, len(x) - 3, 4)]
+
 def parse_drawing(path):
     raw = open(path, 'rb').read()
     if raw[:3] != b'wrd':
@@ -166,7 +171,7 @@ def parse_drawing(path):
             if 10 in m:
                 # trazo con máscara propia (campos 6/10/12 en el propio trazo): 12 = tramos visibles.
                 # Sin 12 no queda nada visible (son los puntitos sueltos que deja la goma): no se dibuja.
-                fl = [struct.unpack('<f', x)[0] for x in m.get(12, [])]
+                fl = _floats(m.get(12, []))
                 rg = [(fl[i], fl[i + 1]) for i in range(0, len(fl) - 1, 2)]
                 strokes.append(entry(place((a, b, c, d_, tx, ty)), rg, True, False))
             else:
@@ -192,7 +197,7 @@ def parse_drawing(path):
                     if len(mv) == 6:
                         T, moved = tuple(mv), True
                         break
-            fl = [struct.unpack('<f', x)[0] for x in chain[-1].get(12, [])]
+            fl = _floats(chain[-1].get(12, []))
             ranges = [(fl[i], fl[i + 1]) for i in range(0, len(fl) - 1, 2)]
             if ranges:
                 found = True
